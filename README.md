@@ -9,8 +9,8 @@ agent usually spends several round-trips on.
 | `bin/git-snap [dir]` | `git status` / `branch` / `log` / ahead-behind reconnaissance |
 | `bin/git-snap [dir] --worktrees` | `git worktree list` / per-worktree branch or detached HEAD / dirty-state reconnaissance |
 | `bin/change-snap [repo] [--base REF] [--patch-lines N]` | diff stat / name-status / whitespace check / staged and unstaged files / bounded patch |
-| `bin/pr-snap [repo] <pr-number|branch> [--patch-lines N]` | `gh pr view` / checks / reviews / changed files / bounded PR diff |
-| `bin/runtime-snap <cmd>...` | PATH lookup / resolved symlinks / bounded `--version` probes |
+| `bin/pr-snap [repo] <pr-number|branch> [--patch-lines N] [--full]` | `gh pr view` / checks / reviews / changed files / bounded PR diff; compact summary-first output (pass/fail counts, failing checks, capped lists), `--full` for every field |
+| `bin/runtime-snap <cmd>... [--full]` | PATH lookup / resolved symlinks / bounded `--version` probes; one line per command, `--full` for the multi-line detail |
 | `bin/service-snap [--user] <unit> [--since TIME] [--lines N]` | `systemctl show` / status / recent journal; read-only, bounded |
 | `bin/log-triage <dir-or-glob> [--grep RE] [--fields a,b]` | `ls` → `head` → `python -c` log probing |
 | `bin/logscan <file|dir|glob>... [--where k=v] [--count k] [--fields a,b] [--grep RE]` | chains of `python3 -c` JSONL/transcript extraction one-liners |
@@ -38,7 +38,7 @@ signal termination exits with `128 + signal`.
 
 ## Install
 
-This is release 0.1.0 of @sleegme/agent-lib (MIT).
+This is release 0.2.0 of @sleegme/agent-lib (MIT).
 
 Runtime requirements: bash and coreutils everywhere; git for `git-snap`,
 `change-snap`, `pr-snap` and `test-map-snap`; python3 for `logscan`,
@@ -99,6 +99,16 @@ candidate measured 2x MORE tokens than the native shell loop on both
 models and was dropped. See
 [bench/ISSUE1-RESULTS.md](https://github.com/sleegme/agent-lib/blob/exp/issue1-shortlist/bench/ISSUE1-RESULTS.md)
 on the `exp/issue1-shortlist` branch for the full data.
+
+Release 0.2.0 slims the two tools whose tasks had measured net-negative
+or marginal deltas on the pr/runtime fixture cells (opus pr +116.8%,
+glm-5.3 runtime +53.9%): `pr-snap` and `runtime-snap` now print compact,
+summary-first output by default, and `--full` restores the 0.1.0 detail
+byte-for-byte. Recorded transcripts showed the losses came from wasted
+round-trips (a rejected `--patch-lines 0`, re-verification after an
+ambiguous runtime section), not from missing facts. On a 51-file PR with
+a 400-line diff the pr-snap output drops from 8.9 kB to 2.4 kB (-72%),
+and 0.9 kB with `--patch-lines 0`.
 
 ## Tests
 
