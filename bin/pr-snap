@@ -52,6 +52,10 @@ if [ "${#args[@]}" -lt 1 ] || [ "${#args[@]}" -gt 2 ]; then
     usage >&2
     exit 2
 fi
+if [ "$patch_explicit" -eq 1 ] && [ -z "$patch_lines" ]; then
+    printf 'pr-snap: --patch-lines requires a nonnegative integer\n' >&2
+    exit 2
+fi
 if [ -z "$patch_lines" ]; then
     if [ "$full" -eq 1 ]; then patch_lines=160; else patch_lines=40; fi
 fi
@@ -96,9 +100,14 @@ esac
 if [ "$checks_rc" -eq 1 ] && [[ "$checks" == "no checks reported"* ]]; then
     checks='[]'
 fi
-if ! patch=$(gh pr diff "$pr" --color never 2>/dev/null); then
-    printf 'pr-snap: patch lookup failed (not found or unauthenticated)\n' >&2
-    exit 1
+# With --patch-lines 0 no patch is wanted, so do not fetch it at all:
+# a summary-only call must not fail because the diff is unavailable.
+patch=
+if [ "$patch_lines" -gt 0 ]; then
+    if ! patch=$(gh pr diff "$pr" --color never 2>/dev/null); then
+        printf 'pr-snap: patch lookup failed (not found or unauthenticated)\n' >&2
+        exit 1
+    fi
 fi
 
 python3 - "$full" "$patch_lines" "$patch_explicit" 3<<<"$data" 4<<<"$checks" 5<<<"$patch" <<'PY'
@@ -161,20 +170,35 @@ elif full:
     for check in checks:
         print(check_row(check))
 else:
+    # gh pr check buckets: pass, fail, pending, skipping, cancel. Completed
+    # non-passing checks must not be labelled as still pending.
     passed = sum(1 for c in checks if line(c.get("bucket")) == "pass")
-    failed = [check_row(c) for c in checks if line(c.get("bucket")) == "fail"]
-    pending = [check_row(c) for c in checks if line(c.get("bucket")) not in ("pass", "fail")]
     summary = f'{passed}/{len(checks)} pass'
-    if failed:
-        summary += '; failed: ' + ", ".join(failed)
-    if pending:
-        summary += '; pending: ' + ", ".join(pending)
+    known = ("pass", "fail", "pending", "skipping", "cancel")
+    for label, bucket in (("failed", "fail"), ("pending", "pending"),
+                          ("skipped", "skipping"), ("cancelled", "cancel")):
+        rows = [check_row(c) for c in checks if line(c.get("bucket")) == bucket]
+        if rows:
+            summary += f'; {label}: ' + ", ".join(rows)
+    rows = [check_row(c) for c in checks if line(c.get("bucket")) not in known]
+    if rows:
+        summary += '; other: ' + ", ".join(rows)
     print(summary)
 
 print("## reviews")
 reviews = pr.get("reviews") or []
 review_cap = 50 if full else 5
-for review in reviews[:review_cap]:
+if full:
+    shown = reviews[:review_cap]
+    hidden_cr = 0
+else:
+    # A change request is the one review an agent must not miss: surface
+    # those first so the cap can only ever cut comments, not objections.
+    actionable = [r for r in reviews if line(r.get("state")) == "CHANGES_REQUESTED"]
+    others = [r for r in reviews if line(r.get("state")) != "CHANGES_REQUESTED"]
+    shown = (actionable + others)[:review_cap]
+    hidden_cr = max(0, len(actionable) - review_cap)
+for review in shown:
     author = (review.get("author") or {}).get("login", "unknown")
     body = line(review.get("body"))
     if not full and len(body) > 80:
@@ -183,7 +207,10 @@ for review in reviews[:review_cap]:
 if not reviews:
     print("none")
 elif len(reviews) > review_cap:
-    print(f"... {len(reviews) - review_cap} more reviews")
+    note = f"... {len(reviews) - review_cap} more reviews"
+    if not full and hidden_cr:
+        note += f" ({hidden_cr} CHANGES_REQUESTED)"
+    print(note)
 
 print("## files")
 files = pr.get("files") or []

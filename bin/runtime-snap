@@ -55,7 +55,11 @@ status=0
 for cmd in "${cmds[@]}"; do
     resolved=$(command -v -- "$cmd" 2>/dev/null || true)
     if [ -z "$resolved" ] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
-        printf '%s: not found\n' "$cmd"
+        if [ "$full" -eq 1 ]; then
+            printf '## %s\nnot found\n' "$cmd"
+        else
+            printf '%s: not found\n' "$cmd"
+        fi
         status=1
         continue
     fi

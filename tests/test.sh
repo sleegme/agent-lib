@@ -402,6 +402,7 @@ case "$*" in
             no-checks) printf 'no checks reported on branch\n' >&2; exit 1 ;;
             checks-error) printf 'private error\n' >&2; exit 1 ;;
             pend) printf '[{"name":"lint","state":"SUCCESS","bucket":"pass"},{"name":"e2e","state":"PENDING","bucket":"pending"}]\n'; exit "${FAKE_CHECKS_RC:-1}" ;;
+            mixed) printf '[{"name":"lint","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"FAILURE","bucket":"fail"},{"name":"docs","state":"SKIPPED","bucket":"skipping"},{"name":"deploy","state":"CANCELLED","bucket":"cancel"},{"name":"e2e","state":"PENDING","bucket":"pending"}]\n'; exit "${FAKE_CHECKS_RC:-1}" ;;
             *) printf '[{"name":"lint","state":"SUCCESS","bucket":"pass"},{"name":"unit","state":"FAILURE","bucket":"fail"}]\n'; exit "${FAKE_CHECKS_RC:-1}" ;;
         esac
         ;;
@@ -464,6 +465,13 @@ out=$(PATH="$tools:$PATH" ./pr-snap "$repo" pend); rc=$?
 eq 'pr-snap: pending checks split exit 0' "$rc" 0
 has 'pr-snap: pending listed separately' "$out" '1/2 pass; pending: e2e PENDING/pending'
 hasnt 'pr-snap: pending not labeled failed' "$out" 'failed:'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" mixed); rc=$?
+eq 'pr-snap: mixed buckets exit 0' "$rc" 0
+has 'pr-snap: mixed pass count' "$out" '1/5 pass'
+has 'pr-snap: failed checks separated' "$out" 'failed: test FAILURE/fail'
+has 'pr-snap: pending checks separated' "$out" 'pending: e2e PENDING/pending'
+has 'pr-snap: skipped checks separated' "$out" 'skipped: docs SKIPPED/skipping'
+has 'pr-snap: cancelled checks separated' "$out" 'cancelled: deploy CANCELLED/cancel'
 for pr_case in missing unauthenticated checks-error diff-error; do
     out=$(PATH="$tools:$PATH" ./pr-snap "$repo" "$pr_case" 2>&1); rc=$?
     eq "pr-snap: $pr_case exit 1" "$rc" 1
@@ -479,9 +487,19 @@ out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --patch-lines 0); rc=$?
 eq 'pr-snap: patch-lines 0 omits patch exit 0' "$rc" 0
 hasnt 'pr-snap: patch section omitted' "$out" '## patch'
 has 'pr-snap: summary kept without patch' "$out" 'reviewDecision: APPROVED'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" diff-error --patch-lines 0); rc=$?
+eq 'pr-snap: zero limit tolerates diff failure exit 0' "$rc" 0
+has 'pr-snap: zero limit keeps summary on diff failure' "$out" 'reviewDecision: APPROVED'
+hasnt 'pr-snap: zero limit no patch on diff failure' "$out" '## patch'
 out=$(./pr-snap --patch-lines notanumber 7 2>&1); rc=$?
 eq 'pr-snap: non-numeric patch limit exit 2' "$rc" 2
 has 'pr-snap: non-numeric patch limit message' "$out" 'nonnegative integer'
+out=$(./pr-snap --patch-lines= 7 2>&1); rc=$?
+eq 'pr-snap: empty patch limit exit 2' "$rc" 2
+has 'pr-snap: empty patch limit message' "$out" 'nonnegative integer'
+out=$(./pr-snap --patch-lines '' 7 2>&1); rc=$?
+eq 'pr-snap: empty separated patch limit exit 2' "$rc" 2
+has 'pr-snap: empty separated patch limit message' "$out" 'nonnegative integer'
 out=$(./pr-snap --bogus 2>&1); rc=$?
 eq 'pr-snap: bad option exit 2' "$rc" 2
 out=$(./pr-snap 2>&1); rc=$?
@@ -507,6 +525,25 @@ hasnt 'pr-snap: compact patch line 41 hidden' "$out" 'patch line 40'
 out=$(PATH="$tools:$PATH" ./pr-snap "$repo" longpatch --full)
 has 'pr-snap: full patch under cap complete' "$out" 'patch line 59'
 hasnt 'pr-snap: full patch no truncation note' "$out" 'truncated'
+# A change request buried after the comment cap must still be surfaced.
+reviews_json="$tmp/pr-reviews.json"
+python3 -c 'import json,sys
+reviews=[{"author":{"login":f"c{i}"},"state":"COMMENTED","body":f"comment {i}"} for i in range(5)]
+reviews.append({"author":{"login":"r5"},"state":"CHANGES_REQUESTED","body":"please handle the empty input"})
+pr={"number":7,"title":"Snapshot PR","state":"OPEN","author":{"login":"dev"},"baseRefName":"main","headRefName":"feature/snap","url":"https://example.invalid/pr/7","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"","reviews":reviews,"files":[{"path":"a","additions":1,"deletions":2}]}
+json.dump(pr,open(sys.argv[1],"w"))' "$reviews_json"
+out=$(PATH="$tools:$PATH" FAKE_PR_JSON="$reviews_json" ./pr-snap "$repo" 7); rc=$?
+eq 'pr-snap: capped reviews exit 0' "$rc" 0
+has 'pr-snap: change request surfaced past comment cap' "$out" 'r5 CHANGES_REQUESTED please handle the empty input'
+has 'pr-snap: overflow counts remaining comments' "$out" '... 1 more reviews'
+hasnt 'pr-snap: no aggregate decision line' "$out" 'reviewDecision'
+reviews_section=$(printf '%s\n' "$out" | sed -n '/^## reviews$/{:a; n; /^## /q; p; ba}')
+has 'pr-snap: change request listed first' "$reviews_section" $'r5 CHANGES_REQUESTED please handle the empty input\nc0 COMMENTED'
+out=$(PATH="$tools:$PATH" FAKE_PR_JSON="$reviews_json" ./pr-snap "$repo" 7 --full); rc=$?
+eq 'pr-snap: capped reviews full exit 0' "$rc" 0
+has 'pr-snap: full keeps original review order' "$out" 'c0 COMMENTED comment 0'
+has 'pr-snap: full shows the change request' "$out" 'r5 CHANGES_REQUESTED please handle the empty input'
+hasnt 'pr-snap: full lists all six without overflow' "$out" 'more reviews'
 
 echo
 echo '=== runtime-snap ==='
@@ -551,6 +588,13 @@ out=$(PATH="$tools:$PATH" ./runtime-snap snap-command-does-not-exist snap-versio
 eq 'runtime-snap: missing command exit 1' "$rc" 1
 has 'runtime-snap: missing noted' "$out" 'snap-command-does-not-exist: not found'
 has 'runtime-snap: continues after missing' "$out" 'fixture 1.2.3'
+out=$(PATH="$tools:$PATH" ./runtime-snap --full snap-command-does-not-exist snap-version); rc=$?
+eq 'runtime-snap: full missing exit 1' "$rc" 1
+has 'runtime-snap: full missing legacy section' "$out" $'## snap-command-does-not-exist\nnot found'
+has 'runtime-snap: full continues after missing section' "$out" '## snap-version'
+out=$(PATH="$tools:$PATH" ./runtime-snap --verbose snap-command-does-not-exist snap-version); rc=$?
+eq 'runtime-snap: verbose missing exit 1' "$rc" 1
+has 'runtime-snap: verbose missing legacy section' "$out" $'## snap-command-does-not-exist\nnot found'
 # The outer deadline makes a regression in the internal timeout fail fast too.
 out=$(PATH="$tools:$PATH" HANG_FIFO="$tmp/hang.fifo" RUNTIME_SNAP_TIMEOUT_SECONDS=1 timeout --kill-after=1s 3s ./runtime-snap snap-hang); rc=$?
 eq 'runtime-snap: hanging command exit 1' "$rc" 1
