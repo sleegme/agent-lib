@@ -491,6 +491,19 @@ out=$(PATH="$tools:$PATH" ./pr-snap "$repo" diff-error --patch-lines 0); rc=$?
 eq 'pr-snap: zero limit tolerates diff failure exit 0' "$rc" 0
 has 'pr-snap: zero limit keeps summary on diff failure' "$out" 'reviewDecision: APPROVED'
 hasnt 'pr-snap: zero limit no patch on diff failure' "$out" '## patch'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --patch-lines 18446744073709551615 2>&1); rc=$?
+eq 'pr-snap: huge patch limit exit 0' "$rc" 0
+has 'pr-snap: huge patch limit shows full patch' "$out" '+new'
+hasnt 'pr-snap: huge patch limit no truncation note' "$out" 'truncated'
+hasnt 'pr-snap: huge patch limit no arithmetic warning' "$out" 'integer expected'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --full --patch-lines 18446744073709551616 2>&1); rc=$?
+eq 'pr-snap: huge full patch limit exit 0' "$rc" 0
+has 'pr-snap: huge full patch limit shows full patch' "$out" '+new'
+hasnt 'pr-snap: huge full patch limit no truncation note' "$out" 'truncated'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --patch-lines 00 2>&1); rc=$?
+eq 'pr-snap: all-zeros patch limit exit 0' "$rc" 0
+hasnt 'pr-snap: all-zeros patch limit omits patch' "$out" '## patch'
+has 'pr-snap: all-zeros patch limit keeps summary' "$out" 'reviewDecision: APPROVED'
 out=$(./pr-snap --patch-lines notanumber 7 2>&1); rc=$?
 eq 'pr-snap: non-numeric patch limit exit 2' "$rc" 2
 has 'pr-snap: non-numeric patch limit message' "$out" 'nonnegative integer'

@@ -100,10 +100,12 @@ esac
 if [ "$checks_rc" -eq 1 ] && [[ "$checks" == "no checks reported"* ]]; then
     checks='[]'
 fi
-# With --patch-lines 0 no patch is wanted, so do not fetch it at all:
-# a summary-only call must not fail because the diff is unavailable.
+# With an all-zeros --patch-lines (0, 00, ...) no patch is wanted, so do
+# not fetch it at all: a summary-only call must not fail because the diff
+# is unavailable. String match only: bash arithmetic overflows on values
+# larger than 2^63 and would skip the diff for them.
 patch=
-if [ "$patch_lines" -gt 0 ]; then
+if ! [[ "$patch_lines" =~ ^0+$ ]]; then
     if ! patch=$(gh pr diff "$pr" --color never 2>/dev/null); then
         printf 'pr-snap: patch lookup failed (not found or unauthenticated)\n' >&2
         exit 1
