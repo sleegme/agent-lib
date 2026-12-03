@@ -4,13 +4,17 @@ set -u
 
 usage() {
     cat <<'EOF'
-usage: runtime-snap <cmd>...
+usage: runtime-snap <cmd>... [--full]
 
-Print ## <cmd> with its PATH resolution, resolved symlink target, and the
-first two lines of --version output. No other command arguments are run.
+Print one line per command with its PATH resolution, resolved symlink
+target (shown only when it differs from the path) and the first line of
+--version output: cmd: path -> target version. No other command arguments
+are run.
 
 Options:
-  -h, --help  show this help and exit
+  --full, --verbose  legacy detail: a multi-line section per command with
+                     separate path/target/version fields and two version lines
+  -h, --help         show this help and exit
 
 Requires timeout and readlink. RUNTIME_SNAP_TIMEOUT_SECONDS overrides the
 default 5-second version timeout (positive integer); a stuck process is
@@ -20,16 +24,21 @@ Exit status: 0 on success, 1 if a command is missing or its version fails,
 EOF
 }
 
-if [ "$#" -eq 0 ]; then
+full=0
+cmds=()
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+        --full|--verbose) full=1 ;;
+        -*) printf 'runtime-snap: unknown option: %s\n' "$arg" >&2; exit 2 ;;
+        "") printf 'runtime-snap: expected a command name\n' >&2; exit 2 ;;
+        *) cmds+=("$arg") ;;
+    esac
+done
+if [ "${#cmds[@]}" -eq 0 ]; then
     usage >&2
     exit 2
 fi
-for cmd in "$@"; do
-    case "$cmd" in
-        -h|--help) usage; exit 0 ;;
-        -*|"") printf 'runtime-snap: expected a command name: %s\n' "$cmd" >&2; exit 2 ;;
-    esac
-done
 seconds=${RUNTIME_SNAP_TIMEOUT_SECONDS:-5}
 if ! [[ "$seconds" =~ ^[0-9]+$ ]] || [ "$seconds" -le 0 ]; then
     printf 'runtime-snap: RUNTIME_SNAP_TIMEOUT_SECONDS must be a positive integer\n' >&2
@@ -43,29 +52,51 @@ for dependency in timeout readlink awk; do
 done
 
 status=0
-for cmd in "$@"; do
-    printf '## %s\n' "$cmd"
+for cmd in "${cmds[@]}"; do
     resolved=$(command -v -- "$cmd" 2>/dev/null || true)
     if [ -z "$resolved" ] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
-        printf 'not found\n'
+        printf '%s: not found\n' "$cmd"
         status=1
         continue
     fi
-    printf 'path: %s\n' "$resolved"
     target=$(readlink -f -- "$resolved" 2>/dev/null || true)
-    printf 'target: %s\n' "$target"
-    version=$(
-        set -o pipefail
-        timeout --kill-after=1s "${seconds}s" "$resolved" --version 2>&1 | awk 'NR <= 2'
-    )
-    rc=$?
-    printf 'version:\n%s\n' "${version:-'(no output)'}"
-    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-        printf 'timed out after %ss\n' "$seconds"
-        status=1
-    elif [ "$rc" -ne 0 ]; then
-        printf 'version failed (exit %s)\n' "$rc"
-        status=1
+    if [ "$full" -eq 1 ]; then
+        printf '## %s\n' "$cmd"
+        printf 'path: %s\n' "$resolved"
+        printf 'target: %s\n' "$target"
+        version=$(
+            set -o pipefail
+            timeout --kill-after=1s "${seconds}s" "$resolved" --version 2>&1 | awk 'NR <= 2'
+        )
+        rc=$?
+        printf 'version:\n%s\n' "${version:-'(no output)'}"
+    else
+        version=$(
+            set -o pipefail
+            timeout --kill-after=1s "${seconds}s" "$resolved" --version 2>&1 | awk '{ if (!p && $0 ~ /[^[:space:]]/) { print; p=1 } }'
+        )
+        rc=$?
+        location="$resolved"
+        [ "$target" = "$resolved" ] || location="$resolved -> $target"
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            printf '%s: %s; timed out after %ss\n' "$cmd" "$location" "$seconds"
+            status=1
+            continue
+        elif [ "$rc" -ne 0 ]; then
+            printf '%s: %s; version failed (exit %s)\n' "$cmd" "$location" "$rc"
+            status=1
+            continue
+        fi
+        printf '%s: %s %s\n' "$cmd" "$location" "${version:-'(no output)'}"
+    fi
+    if [ "$full" -eq 1 ]; then
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            printf 'timed out after %ss\n' "$seconds"
+            status=1
+        elif [ "$rc" -ne 0 ]; then
+            printf 'version failed (exit %s)\n' "$rc"
+            status=1
+        fi
     fi
 done
 exit "$status"

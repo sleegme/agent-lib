@@ -401,12 +401,16 @@ case "$*" in
             empty) printf '[]\n' ;;
             no-checks) printf 'no checks reported on branch\n' >&2; exit 1 ;;
             checks-error) printf 'private error\n' >&2; exit 1 ;;
+            pend) printf '[{"name":"lint","state":"SUCCESS","bucket":"pass"},{"name":"e2e","state":"PENDING","bucket":"pending"}]\n'; exit "${FAKE_CHECKS_RC:-1}" ;;
             *) printf '[{"name":"lint","state":"SUCCESS","bucket":"pass"},{"name":"unit","state":"FAILURE","bucket":"fail"}]\n'; exit "${FAKE_CHECKS_RC:-1}" ;;
         esac
         ;;
     "pr diff "*" --color never")
         [ "$3" != diff-error ] || exit 1
-        printf 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n'
+        case "$3" in
+            longpatch) python3 -c 'print("\n".join(f"patch line {i}" for i in range(60)))' ;;
+            *) printf 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n' ;;
+        esac
         ;;
     *) printf 'unexpected gh call\n' >&2; exit 2 ;;
 esac
@@ -419,15 +423,32 @@ out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --patch-lines 3); rc=$?
 eq 'pr-snap: failed checks still exit 0' "$rc" 0
 has 'pr-snap: PR section' "$out" '## pr'
 has 'pr-snap: title' "$out" '#7 Snapshot PR'
-has 'pr-snap: author' "$out" 'author: dev'
 has 'pr-snap: branches' "$out" 'main <- feature/snap'
+has 'pr-snap: compact state and branches' "$out" '(OPEN) main <- feature/snap'
+has 'pr-snap: compact merge summary' "$out" 'mergeable: MERGEABLE (CLEAN) | reviewDecision: APPROVED'
+has 'pr-snap: compact checks summary' "$out" '1/2 pass; failed: unit FAILURE/fail'
+has 'pr-snap: compact file summary' "$out" '1 file +1 -2'
 has 'pr-snap: review decision' "$out" 'reviewDecision: APPROVED'
 has 'pr-snap: fixed check fields' "$out" 'unit FAILURE/fail'
 has 'pr-snap: review first line' "$out" 'rev APPROVED Looks good'
 hasnt 'pr-snap: review excludes second line' "$out" 'private second line'
 has 'pr-snap: file counts' "$out" 'a +1 -2'
+hasnt 'pr-snap: compact omits author' "$out" 'author:'
+hasnt 'pr-snap: compact omits url' "$out" 'url:'
 has 'pr-snap: exact truncation' "$out" '... truncated, 3 more lines'
+hasnt 'pr-snap: explicit cap omits recovery hint' "$out" 'more lines ('
 hasnt 'pr-snap: patch tail hidden' "$out" '+new'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --full); rc=$?
+eq 'pr-snap: full mode exit 0' "$rc" 0
+has 'pr-snap: full author' "$out" 'author: dev'
+has 'pr-snap: full state' "$out" 'state: OPEN'
+has 'pr-snap: full url' "$out" 'url: https://example.invalid/pr/7'
+has 'pr-snap: full merge fields' "$out" $'mergeable: MERGEABLE\nmergeStateStatus: CLEAN'
+has 'pr-snap: full lists passing checks' "$out" 'lint SUCCESS/pass'
+has 'pr-snap: full no file summary line' "$out" $'## files\na +1 -2'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --verbose); rc=$?
+eq 'pr-snap: verbose alias exit 0' "$rc" 0
+has 'pr-snap: verbose matches full' "$out" 'author: dev'
 out=$(PATH="$tools:$PATH" GIT_OPTIONAL_LOCKS=1 FAKE_GH_READONLY=1 ./pr-snap "$repo" 7); rc=$?
 eq 'pr-snap: all gh children disable optional Git locks' "$rc" 0
 out=$(PATH="$tools:$PATH" ./pr-snap "$repo" empty); rc=$?
@@ -439,6 +460,10 @@ eq 'pr-snap: optional repo and no checks exit 0' "$rc" 0
 has 'pr-snap: nonzero no checks noted' "$out" $'## checks\nnone'
 out=$(PATH="$tools:$PATH" FAKE_CHECKS_RC=8 ./pr-snap "$repo" feature/snap); rc=$?
 eq 'pr-snap: pending checks exit 0' "$rc" 0
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" pend); rc=$?
+eq 'pr-snap: pending checks split exit 0' "$rc" 0
+has 'pr-snap: pending listed separately' "$out" '1/2 pass; pending: e2e PENDING/pending'
+hasnt 'pr-snap: pending not labeled failed' "$out" 'failed:'
 for pr_case in missing unauthenticated checks-error diff-error; do
     out=$(PATH="$tools:$PATH" ./pr-snap "$repo" "$pr_case" 2>&1); rc=$?
     eq "pr-snap: $pr_case exit 1" "$rc" 1
@@ -450,8 +475,13 @@ ln -s "$(command -v bash)" "$tmp/no-gh/bash"
 out=$(PATH="$tmp/no-gh" ./pr-snap "$repo" 7 2>&1); rc=$?
 eq 'pr-snap: missing gh exit 1' "$rc" 1
 has 'pr-snap: missing gh message' "$out" 'gh: not found'
-out=$(./pr-snap --patch-lines 0 7 2>&1); rc=$?
-eq 'pr-snap: invalid patch limit exit 2' "$rc" 2
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --patch-lines 0); rc=$?
+eq 'pr-snap: patch-lines 0 omits patch exit 0' "$rc" 0
+hasnt 'pr-snap: patch section omitted' "$out" '## patch'
+has 'pr-snap: summary kept without patch' "$out" 'reviewDecision: APPROVED'
+out=$(./pr-snap --patch-lines notanumber 7 2>&1); rc=$?
+eq 'pr-snap: non-numeric patch limit exit 2' "$rc" 2
+has 'pr-snap: non-numeric patch limit message' "$out" 'nonnegative integer'
 out=$(./pr-snap --bogus 2>&1); rc=$?
 eq 'pr-snap: bad option exit 2' "$rc" 2
 out=$(./pr-snap 2>&1); rc=$?
@@ -462,9 +492,21 @@ has 'pr-snap: help usage' "$out" 'usage: pr-snap'
 # Larger file sets must not expand the snapshot without a bound.
 python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); p["files"]=[{"path":f"file-{i}","additions":i,"deletions":0} for i in range(51)]; json.dump(p,open(sys.argv[1],"w"))' "$FAKE_PR_JSON"
 out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7)
+has 'pr-snap: compact file total' "$out" '51 files +1275 -0'
+has 'pr-snap: compact file 10 shown' "$out" 'file-9 +9 -0'
+hasnt 'pr-snap: compact file 11 hidden' "$out" 'file-10 +10 -0'
+has 'pr-snap: compact file truncation noted' "$out" '... 41 more files'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" 7 --full)
 has 'pr-snap: file 50 shown' "$out" 'file-49 +49 -0'
 hasnt 'pr-snap: file 51 hidden' "$out" 'file-50 +50 -0'
 has 'pr-snap: file truncation noted' "$out" '... 1 more files'
+hasnt 'pr-snap: full has no file summary line' "$out" 'files +'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" longpatch)
+has 'pr-snap: default compact patch cap and hint' "$out" '... truncated, 20 more lines (--full or --patch-lines N for more)'
+hasnt 'pr-snap: compact patch line 41 hidden' "$out" 'patch line 40'
+out=$(PATH="$tools:$PATH" ./pr-snap "$repo" longpatch --full)
+has 'pr-snap: full patch under cap complete' "$out" 'patch line 59'
+hasnt 'pr-snap: full patch no truncation note' "$out" 'truncated'
 
 echo
 echo '=== runtime-snap ==='
@@ -489,23 +531,33 @@ ln -s "$tools/snap-version" "$tools/snap-link"
 mkfifo "$tmp/hang.fifo"
 out=$(PATH="$tools:$PATH" ./runtime-snap snap-link snap-version); rc=$?
 eq 'runtime-snap: fixtures exit 0' "$rc" 0
-has 'runtime-snap: command section' "$out" '## snap-link'
-has 'runtime-snap: resolved path' "$out" "path: $tools/snap-link"
-has 'runtime-snap: symlink target' "$out" "target: $tools/snap-version"
+has 'runtime-snap: symlink one-liner' "$out" "snap-link: $tools/snap-link -> $tools/snap-version fixture 1.2.3"
+has 'runtime-snap: resolved one-liner without symlink' "$out" "snap-version: $tools/snap-version fixture 1.2.3"
 has 'runtime-snap: version shown' "$out" 'fixture 1.2.3'
-has 'runtime-snap: second line shown' "$out" 'build details'
+hasnt 'runtime-snap: compact hides second version line' "$out" 'build details'
 hasnt 'runtime-snap: third line hidden' "$out" 'third line hidden'
+hasnt 'runtime-snap: compact has no section header' "$out" '## snap-link'
+out=$(PATH="$tools:$PATH" ./runtime-snap --full snap-link); rc=$?
+eq 'runtime-snap: full mode exit 0' "$rc" 0
+has 'runtime-snap: full command section' "$out" '## snap-link'
+has 'runtime-snap: full resolved path' "$out" "path: $tools/snap-link"
+has 'runtime-snap: full symlink target' "$out" "target: $tools/snap-version"
+has 'runtime-snap: full version header' "$out" 'version:'
+has 'runtime-snap: full second line shown' "$out" 'build details'
+out=$(PATH="$tools:$PATH" ./runtime-snap --verbose snap-link); rc=$?
+eq 'runtime-snap: verbose alias exit 0' "$rc" 0
+has 'runtime-snap: verbose matches full' "$out" "target: $tools/snap-version"
 out=$(PATH="$tools:$PATH" ./runtime-snap snap-command-does-not-exist snap-version); rc=$?
 eq 'runtime-snap: missing command exit 1' "$rc" 1
-has 'runtime-snap: missing noted' "$out" $'## snap-command-does-not-exist\nnot found'
+has 'runtime-snap: missing noted' "$out" 'snap-command-does-not-exist: not found'
 has 'runtime-snap: continues after missing' "$out" 'fixture 1.2.3'
 # The outer deadline makes a regression in the internal timeout fail fast too.
 out=$(PATH="$tools:$PATH" HANG_FIFO="$tmp/hang.fifo" RUNTIME_SNAP_TIMEOUT_SECONDS=1 timeout --kill-after=1s 3s ./runtime-snap snap-hang); rc=$?
 eq 'runtime-snap: hanging command exit 1' "$rc" 1
-has 'runtime-snap: bounded hang noted' "$out" 'timed out after 1s'
+has 'runtime-snap: bounded hang noted' "$out" "snap-hang: $tools/snap-hang; timed out after 1s"
 out=$(PATH="$tools:$PATH" ./runtime-snap snap-fail); rc=$?
 eq 'runtime-snap: failed version exit 1' "$rc" 1
-has 'runtime-snap: failure status' "$out" 'version failed (exit 3)'
+has 'runtime-snap: failure status' "$out" "snap-fail: $tools/snap-fail; version failed (exit 3)"
 out=$(./runtime-snap 2>&1); rc=$?
 eq 'runtime-snap: no args exit 2' "$rc" 2
 out=$(./runtime-snap --bogus 2>&1); rc=$?

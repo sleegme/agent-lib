@@ -14,8 +14,8 @@ Append to `CLAUDE.md` (repo root, or `~/.claude/CLAUDE.md` for global):
 
 - `git-snap [dir] [--worktrees]` — branch/ahead-behind/status/recent commits/stash in one call
 - `change-snap [repo] [--base REF]` — diff stat, name-status, whitespace check, staged/unstaged, bounded patch
-- `pr-snap [repo] <pr|branch>` — PR checks/reviews/changed files plus a bounded diff
-- `runtime-snap <cmd>...` — PATH resolution, symlink targets, bounded --version probes
+- `pr-snap [repo] <pr|branch>` — PR state/mergeability/review decision, pass-fail check summary with failing names, capped reviews, files and a bounded diff; `--full` for every field
+- `runtime-snap <cmd>...` — one line per command: resolved path, symlink target, bounded --version probe (`--full` for multi-line detail)
 - `service-snap [--user] <unit>` — systemd unit state and recent journal, read-only
 - `log-triage <dir-or-glob> [--grep RE] [--fields k]` — newest log summary and JSONL field counts
 - `logscan <file|dir|glob>...` — filter/count/extract JSONL in one call

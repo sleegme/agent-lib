@@ -6,13 +6,19 @@ export GIT_OPTIONAL_LOCKS=0
 
 usage() {
     cat <<'EOF'
-usage: pr-snap [repo-dir] <pr-number|branch> [--patch-lines N]
+usage: pr-snap [repo-dir] <pr-number|branch> [--patch-lines N] [--full]
 
-Print ## pr, ## checks, ## reviews, ## files (max 50), and ## patch using
-read-only gh commands. The repository defaults to the current directory.
+Print a compact PR snapshot in one bounded block: ## pr (number, title,
+state, branches, mergeability, review decision), ## checks (pass count and
+the failing checks), ## reviews, ## files and ## patch, using read-only gh
+commands. The repository defaults to the current directory.
 
 Options:
-  --patch-lines N  maximum patch lines (default: 160)
+  --patch-lines N  maximum patch lines (default: 40 compact, 160 with
+                   --full); 0 omits the patch section entirely
+  --full, --verbose
+                   legacy detail: every check listed, up to 50 reviews and
+                   files, author, url and separate merge-state fields
   -h, --help       show this help and exit
 
 Requires gh and python3. Exit status: 0 on success, 1 on missing input or
@@ -21,19 +27,23 @@ EOF
 }
 
 args=()
-patch_lines=160
+patch_lines=
+patch_explicit=0
+full=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --full|--verbose) full=1; shift ;;
         --patch-lines)
             if [ "$#" -lt 2 ]; then
                 printf 'pr-snap: --patch-lines requires an argument\n' >&2
                 exit 2
             fi
             patch_lines=$2
+            patch_explicit=1
             shift 2
             ;;
-        --patch-lines=*) patch_lines=${1#*=}; shift ;;
+        --patch-lines=*) patch_lines=${1#*=}; patch_explicit=1; shift ;;
         -*) printf 'pr-snap: unknown option: %s\n' "$1" >&2; exit 2 ;;
         *) args+=("$1"); shift ;;
     esac
@@ -42,8 +52,11 @@ if [ "${#args[@]}" -lt 1 ] || [ "${#args[@]}" -gt 2 ]; then
     usage >&2
     exit 2
 fi
-if ! [[ "$patch_lines" =~ ^[0-9]+$ ]] || [ "$patch_lines" -le 0 ]; then
-    printf 'pr-snap: --patch-lines must be a positive integer\n' >&2
+if [ -z "$patch_lines" ]; then
+    if [ "$full" -eq 1 ]; then patch_lines=160; else patch_lines=40; fi
+fi
+if ! [[ "$patch_lines" =~ ^[0-9]+$ ]]; then
+    printf 'pr-snap: --patch-lines must be a nonnegative integer\n' >&2
     exit 2
 fi
 dir=.
@@ -88,7 +101,7 @@ if ! patch=$(gh pr diff "$pr" --color never 2>/dev/null); then
     exit 1
 fi
 
-python3 - "$patch_lines" 3<<<"$data" 4<<<"$checks" 5<<<"$patch" <<'PY'
+python3 - "$full" "$patch_lines" "$patch_explicit" 3<<<"$data" 4<<<"$checks" 5<<<"$patch" <<'PY'
 import json
 import os
 import sys
@@ -109,40 +122,94 @@ def line(value):
     return str(value or "").split("\n", 1)[0].replace("\r", "")
 
 
+full = sys.argv[1] == "1"
+limit = int(sys.argv[2])
+explicit = sys.argv[3] == "1"
+
 print("## pr")
 print(f'#{pr["number"]} {line(pr["title"])}')
-print(f'state: {line(pr["state"])}')
-print(f'author: {line((pr.get("author") or {}).get("login", "unknown"))}')
-print(f'{line(pr["baseRefName"])} <- {line(pr["headRefName"])}')
-for key in ("url", "mergeable", "mergeStateStatus", "reviewDecision"):
-    print(f'{key}: {line(pr.get(key))}')
+if full:
+    print(f'state: {line(pr["state"])}')
+    print(f'author: {line((pr.get("author") or {}).get("login", "unknown"))}')
+    print(f'{line(pr["baseRefName"])} <- {line(pr["headRefName"])}')
+    for key in ("url", "mergeable", "mergeStateStatus", "reviewDecision"):
+        print(f'{key}: {line(pr.get(key))}')
+else:
+    state = line(pr["state"])
+    if state and state.upper() != "OPEN":
+        state = f'({state})'
+    else:
+        state = "(OPEN)"
+    print(f'{state} {line(pr["baseRefName"])} <- {line(pr["headRefName"])}')
+    mergeable = line(pr.get("mergeable"))
+    merge_state = line(pr.get("mergeStateStatus"))
+    merge = f'mergeable: {mergeable}'
+    if merge_state:
+        merge += f' ({merge_state})'
+    review = line(pr.get("reviewDecision"))
+    if review:
+        merge += f' | reviewDecision: {review}'
+    print(merge)
+
 print("## checks")
-for check in checks:
-    print(f'{line(check["name"])} {line(check["state"])}/{line(check["bucket"])}')
+def check_row(check):
+    return f'{line(check["name"])} {line(check["state"])}/{line(check["bucket"])}'
+
 if not checks:
     print("none")
+elif full:
+    for check in checks:
+        print(check_row(check))
+else:
+    passed = sum(1 for c in checks if line(c.get("bucket")) == "pass")
+    failed = [check_row(c) for c in checks if line(c.get("bucket")) == "fail"]
+    pending = [check_row(c) for c in checks if line(c.get("bucket")) not in ("pass", "fail")]
+    summary = f'{passed}/{len(checks)} pass'
+    if failed:
+        summary += '; failed: ' + ", ".join(failed)
+    if pending:
+        summary += '; pending: ' + ", ".join(pending)
+    print(summary)
+
 print("## reviews")
 reviews = pr.get("reviews") or []
-for review in reviews[:50]:
+review_cap = 50 if full else 5
+for review in reviews[:review_cap]:
     author = (review.get("author") or {}).get("login", "unknown")
-    print(f'{line(author)} {line(review["state"])} {line(review.get("body"))}')
+    body = line(review.get("body"))
+    if not full and len(body) > 80:
+        body = body[:77].rstrip() + "..."
+    print(f'{line(author)} {line(review["state"])} {body}')
 if not reviews:
     print("none")
-elif len(reviews) > 50:
-    print(f"... {len(reviews) - 50} more reviews")
+elif len(reviews) > review_cap:
+    print(f"... {len(reviews) - review_cap} more reviews")
+
 print("## files")
 files = pr.get("files") or []
-for file in files[:50]:
-    print(f'{line(file["path"])} +{file["additions"]} -{file["deletions"]}')
+file_cap = 50 if full else 10
+if full:
+    for file in files[:file_cap]:
+        print(f'{line(file["path"])} +{file["additions"]} -{file["deletions"]}')
+else:
+    additions = sum(f["additions"] for f in files)
+    deletions = sum(f["deletions"] for f in files)
+    print(f'{len(files)} file{"s" if len(files) != 1 else ""} +{additions} -{deletions}')
+    for file in files[:file_cap]:
+        print(f'{line(file["path"])} +{file["additions"]} -{file["deletions"]}')
 if not files:
     print("none")
-elif len(files) > 50:
-    print(f"... {len(files) - 50} more files")
-print("## patch")
-with os.fdopen(5) as fh:
-    patch = fh.read().rstrip("\n").splitlines()
-limit = int(sys.argv[1])
-print("\n".join(patch[:limit]) if patch else "none")
-if len(patch) > limit:
-    print(f"... truncated, {len(patch) - limit} more lines")
+elif len(files) > file_cap:
+    print(f"... {len(files) - file_cap} more files")
+
+if limit > 0:
+    print("## patch")
+    with os.fdopen(5) as fh:
+        patch = fh.read().rstrip("\n").splitlines()
+    print("\n".join(patch[:limit]) if patch else "none")
+    if len(patch) > limit:
+        note = f"... truncated, {len(patch) - limit} more lines"
+        if not full and not explicit:
+            note += " (--full or --patch-lines N for more)"
+        print(note)
 PY
