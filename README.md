@@ -48,12 +48,17 @@ JSONL features need it; it degrades gracefully without python3); the
 GitHub CLI (`gh`) for `pr-snap`; systemd (`systemctl`, `journalctl`) for
 `service-snap`.
 
-npm:
+From GitHub (works before the npm release):
+
+    npm i -g --allow-git=root github:sleegme/agent-lib
+    bun add -g github:sleegme/agent-lib
+
+npm 12 refuses git sources unless `--allow-git` is given; `root` allows
+only the package you named. Append `#<commit>` to pin a version.
+
+From the npm registry (once the package is published):
 
     npm i -g @sleegme/agent-lib
-
-bun:
-
     bun add -g @sleegme/agent-lib
 
 One-off, no global install (once the package is published):
