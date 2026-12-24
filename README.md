@@ -38,7 +38,7 @@ signal termination exits with `128 + signal`.
 
 ## Install
 
-This is release 0.2.0 of @sleegme/agent-lib (MIT).
+This is release 0.2.0 of @sleegme/agent-lib.
 
 Runtime requirements: bash and coreutils everywhere; git for `git-snap`,
 `change-snap`, `pr-snap` and `test-map-snap`; python3 for `logscan`,
@@ -125,4 +125,6 @@ The node command runs every suite in tests/ (`benchmark.test.mjs`,
 
 ## License
 
-MIT. See the [LICENSE](LICENSE) file.
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE): MIT-style terms for everyone except
+Anthropic, PBC. You can still use these tools with any agent, including Claude.
+Commits published under MIT before this change stay under MIT.
