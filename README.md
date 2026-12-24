@@ -125,6 +125,21 @@ The node command runs every suite in tests/ (`benchmark.test.mjs`,
 
 ## License
 
-[MIT + NO CLAUDE (MITNC-1.0)](LICENSE): MIT-style terms for everyone except
-Anthropic, PBC. You can still use these tools with any agent, including Claude.
-Commits published under MIT before this change stay under MIT.
+This project is source-available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE).
+Independent users may choose any tool, including Claude, for their own work.
+Section 2 excludes Anthropic and the parties it defines. Keep that exclusion
+when redistributing the work. Commits published under MIT remain under MIT.
+
+### Why MITNC?
+
+I built agent-lib so developers could use the same tools across different agents.
+I want developers to keep that choice. Anthropic’s [December 2026 research policy](https://www.anthropic.com/news/expanding-safeguards-ai-research)
+limits some LLM research capabilities in public models while exempting its own
+internal research models from those limits. I adopted MITNC to register my
+objection to that difference.
+
+> Anthropic reserves the right to restrict access to its technology.
+>
+> **So do I.**
+
+[Why I adopted MITNC · Sources](docs/WHY-MITNC.md) · [한국어](docs/WHY-MITNC.md#한국어)
